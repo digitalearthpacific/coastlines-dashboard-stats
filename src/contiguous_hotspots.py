@@ -45,7 +45,7 @@ from src.config import (
 
 
 def main(
-    coastlines_file: Path = COASTLINES_FILE, hotspots_layer: str = "hotspots_zoom_3"
+    coastlines_file: Path = COASTLINES_FILE, hotspots_layer: str = "rates_of_change"
 ):
     """Make the hotspots, with the people, buildings and mangroves in each.
 
@@ -54,8 +54,7 @@ def main(
 
     Args:
         coastlines_file: The path to the coastlines GeoPackage.
-        hotspots_layer: The layer of points to make hotspots from. The dashboard
-            stats use "rates_of_change", not the default.
+        hotspots_layer: The layer of points to make hotspots from.
     """
     # Each set is labelled with a rate a little above its lower threshold
     hotspots = gpd.read_file(
@@ -445,4 +444,4 @@ def build_tiles(stats: gpd.GeoDataFrame, output_file: Path) -> None:
 
 
 if __name__ == "__main__":
-    main(hotspots_layer="rates_of_change")
+    main()
