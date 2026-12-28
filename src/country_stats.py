@@ -107,12 +107,8 @@ def lon_lat_bbox(gdf: gpd.GeoDataFrame) -> list[float]:
         West, south, east and north. As is standard for GeoJSON, west is greater
         than east if the box crosses 180 degrees.
     """
-    west, south, east, north = gdf.total_bounds
     to_lon_lat = Transformer.from_crs(gdf.crs, 4326, always_xy=True)
-    return [
-        *to_lon_lat.transform(west, south),
-        *to_lon_lat.transform(east, north),
-    ]
+    return list(to_lon_lat.transform_bounds(*gdf.total_bounds))
 
 
 def _write_geojson(df: pd.DataFrame, output_path: Path) -> None:

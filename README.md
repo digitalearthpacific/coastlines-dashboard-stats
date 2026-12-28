@@ -45,8 +45,7 @@ uv sync
 uv run make
 ```
 
-- The first run downloads about 3 GB into `data/`. If a download is interrupted, delete
-  the partial file before rerunning, or it will be used as if complete.
+- The first run downloads about 3 GB into `data/`.
 - `make` doesn't notice changes to `src/config.py` or the source data, or a run that failed
   partway. To remake the hotspots, run `uv run python src/contiguous_hotspots.py`, then
   `uv run make`.
@@ -80,8 +79,8 @@ next coastlines version.
 
 | Data | Now | What to change | What the code needs |
 |---|---|---|---|
-| Buildings, from [dep-buildings](https://github.com/digitalearthpacific/dep-buildings) | `2026-12-16.0` | File name in `buildings_file`, `src/config.py` | One row per building, in the first layer |
-| Population, from [dep-population](https://github.com/digitalearthpacific/dep-population) | `0-2-0` | Version (twice) in `POPULATION_GRIDS`, `src/config.py` | A `pop_per_sqkm` asset in people per square kilometre, not per pixel |
+| Buildings, from [dep-buildings](https://github.com/digitalearthpacific/dep-buildings) | `2026-12-16.0` | File name in the `buildings_file` address, `src/config.py` | One row per building, in the first layer |
+| Population, from [dep-population](https://github.com/digitalearthpacific/dep-population) | `0-2-0` | `population_version`, `src/config.py` | A `pop_per_sqkm` asset in people per square kilometre, not per pixel |
 | [Mangroves](https://stac.digitalearthpacific.org/collections/dep_s2_mangroves) | 2024 | `datetime` in `mangroves_area`, `src/contiguous_hotspots.py` | A single year covering every tile (missing tiles count as no mangroves), with 1 and 2 as the mangrove classes |
 | [Country boundaries](https://dep-public-staging.s3.us-west-2.amazonaws.com/aoi/country_boundary_eez.gpkg) | No version | `eez_file`, `src/config.py`. Delete the old file from `data/`. | `ISO_Ter1` codes that match `eez_territory` in the coastlines |
 

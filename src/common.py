@@ -32,25 +32,6 @@ def remove_excluded_areas(ratesofchange: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return ratesofchange.loc[ratesofchange.certainty.isin(other_certainties)]
 
 
-def make_outliers_nan(row: pd.Series):
-    """Recode outlier values to nan.
-
-    Args:
-        row: Usually a row of rates of change data for coastlines. Must have
-            row.dist_{year} properties and a row.outl_time property. The latter
-            is a string of zero or more years, separated by spaces.
-
-    Returns:
-        The input with row.dist_{year} set to nan where {year} is coded as an
-        outlier.
-
-    """
-    for outlier_year in row.outl_time.split(" "):
-        if outlier_year != "":
-            row[f"dist_{outlier_year}"] = float("nan")
-    return row
-
-
 def categorize_change_magnitude(
     roc, no_change_threshold: int | float = CHANGE_THRESHOLD_M_PER_YR
 ):

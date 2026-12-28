@@ -3,6 +3,7 @@
 Running this script uploads the results to S3.
 """
 
+from functools import cache
 import os
 from pathlib import Path
 
@@ -61,7 +62,9 @@ def main(
         coastlines_file, layer=hotspots_layer, engine="pyogrio", use_arrow=True
     )
 
-    low_hotspots = calculate_contiguous_hotspots(hotspots, 2.5, 2)
+    low_hotspots = calculate_contiguous_hotspots(
+        hotspots, 2.5, CHANGE_THRESHOLD_M_PER_YR
+    )
     med_hotspots = calculate_contiguous_hotspots(hotspots, 4, 3)
     high_hotspots = calculate_contiguous_hotspots(hotspots, 6, 5)
     contiguous_hotspots = pd.concat(
@@ -346,8 +349,7 @@ def total_population(gdf: gpd.GeoDataFrame, cols_to_keep: list[str] = ["uid"]):
     """Calculate the number of people in each shape of a GeoDataFrame.
 
     Args:
-        gdf: A polygon/multipolygon GeoDataFrame, with the "column" and "row" of
-            the DEP grid tile it is in.
+        gdf: A polygon/multipolygon GeoDataFrame.
         cols_to_keep: Columns of `gdf` to include in the output.
 
     Returns:
@@ -400,14 +402,21 @@ def population_items(
         The STAC item for each overlapping grid.
     """
     overlapping = grids.loc[grids.intersects(gdf.to_crs(grids.crs).union_all())]
-    # Retries failed requests
-    stac_io = StacApiIO()
     return [
-        Item.from_file(link["href"], stac_io=stac_io)
+        _read_item(link["href"])
         for links in overlapping["links"]
         for link in links
         if link["rel"] == "self"
     ]
+
+
+@cache
+def _read_item(href: str, stac_io: StacApiIO = StacApiIO()) -> Item:
+    """Read a STAC item, once only, as neighbouring tiles often share a grid.
+
+    The default `stac_io` retries failed requests, and reuses its connection.
+    """
+    return Item.from_file(href, stac_io=stac_io)
 
 
 def build_tiles(stats: gpd.GeoDataFrame, output_file: Path) -> None:
