@@ -1,0 +1,52 @@
+# Make the dashboard stats and upload them to s3://dep-public-prod.
+# Submit by hand on the prod cluster:
+#   argo submit -n argo .argo/stats.yaml -p image-tag=<version>
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: dep-coastlines-stats-
+  namespace: argo
+spec:
+  entrypoint: stats
+  serviceAccountName: public-bucket-writer
+  podGC:
+    strategy: OnWorkflowSuccess
+  ttlStrategy:
+    secondsAfterSuccess: 3600
+    secondsAfterFailure: 86400
+  # Stop Karpenter from removing the node while the stats run
+  podMetadata:
+    annotations:
+      karpenter.sh/do-not-disrupt: "true"
+  nodeSelector:
+    dep/workload: data-processing
+  tolerations:
+  - key: dep/workload
+    operator: Equal
+    value: data-processing
+    effect: NoSchedule
+  arguments:
+    parameters:
+    # Required: a ghcr.io/digitalearthpacific/coastlines-dashboard-stats tag.
+    # The stats version is the one set in that image's src/config.py.
+    - name: image-tag
+  templates:
+  - name: stats
+    retryStrategy:
+      limit: "2"
+      retryPolicy: OnError
+    container:
+      image: "ghcr.io/digitalearthpacific/coastlines-dashboard-stats:{{ workflow.parameters.image-tag }}"
+      resources:
+        requests:
+          memory: 8Gi
+          cpu: 2
+          ephemeral-storage: 10Gi
+        limits:
+          memory: 16Gi
+          cpu: 4
+      command: [ sh, -ec ]
+      args:
+      - |
+        python src/contiguous_hotspots.py
+        python src/country_stats.py

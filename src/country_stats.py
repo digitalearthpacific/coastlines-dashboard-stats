@@ -1,19 +1,23 @@
-"""Calculate country-level statistics."""
+"""Calculate country-level statistics.
+
+Needs the output of contiguous_hotspots.py. Running this script uploads the
+results to S3.
+"""
 
 import json
 from pathlib import Path
 
-from antimeridian import bbox, fix_multi_polygon, fix_polygon
 import geopandas as gpd
 import pandas as pd
+from pyproj import Transformer
 from s3fs import S3FileSystem
 
-from common import (
+from src.common import (
     get_change_magnitude_summary,
     get_change_type_summary,
-    remove_exclusions,
+    remove_excluded_areas,
 )
-from config import COASTLINES_FILE, EEZ, OUTPUT_DIR, S3_PATH
+from src.config import COASTLINES_FILE, EEZ, OUTPUT_DIR, S3_PATH
 
 
 def country_level_stats(
@@ -22,12 +26,17 @@ def country_level_stats(
     """Derive country level statistics.
 
     Population, buildings, and mangrove area are calculated by summing across
-    values within all contiguous hotspots within the country. Country-level
-    distances are calculated across all
+    values within all contiguous hotspots within the country. Lengths of
+    coastline are calculated across all rates of change points outside excluded
+    areas, not just those in hotspots.
+
+    Writes country_summaries.csv and country_summaries.geojson to the output
+    folder, and uploads the geojson to S3.
 
     Args:
-        coastlines_file: The path to the coastlines data
-        eez: Economic exclusion zones, used to define country boundaries.
+        coastlines_file: The path to the coastlines data.
+        eez: The marine area of each country, used for the bounding boxes of
+            countries without hotspots.
     """
     # Sum population, buildings, and mangrove area in all contiguous hotspots
     # in the entire country
@@ -43,17 +52,14 @@ def country_level_stats(
         .round(2)
     )
 
-    # calculate bbox from the footprint of the hotspots
-    hotspot_stats["bbox"] = hotspots.to_crs(4326).groupby("ISO_Ter1").apply(lambda set: set.total_bounds.tolist(), include_groups=True)
-
     # Summarise km of different roc categories
     ratesofchange = gpd.read_file(
         coastlines_file, layer="rates_of_change", engine="pyogrio", use_arrow=True
     ).rename(dict(eez_territory="ISO_Ter1"), axis=1)
 
-    # Use all significant rates of change data with high certainty.
-    # We do _not_ filter by the amount of change at this point
-    ratesofchange = remove_exclusions(ratesofchange)
+    # Use all points outside excluded areas, including uncertain ones and those
+    # without significant change. We do _not_ filter by the amount of change
+    ratesofchange = remove_excluded_areas(ratesofchange)
     roc_stats = summarise_roc(ratesofchange.groupby("ISO_Ter1"))
 
     output = (
@@ -61,10 +67,48 @@ def country_level_stats(
         hotspot_stats.join(roc_stats, how="right")
         # NaN may exist from right join above
         .fillna(0)
+        .join(country_bboxes(hotspots, eez))
         .reset_index(names="id")
     )
     output.to_csv(OUTPUT_DIR / "country_summaries.csv", index=False)
     _write_geojson(output, OUTPUT_DIR / "country_summaries.geojson")
+
+
+def country_bboxes(hotspots: gpd.GeoDataFrame, eez: gpd.GeoDataFrame) -> pd.Series:
+    """Get a bounding box for each country, for the dashboard to zoom to.
+
+    Args:
+        hotspots: Hotspots in EPSG:3832, with an "ISO_Ter1" column.
+        eez: The marine area of each country, in the same form.
+
+    Returns:
+        The box around each country's hotspots, or around its marine area if it
+        has none. Named "bbox" and indexed by country.
+    """
+    without_hotspots = eez.loc[~eez.ISO_Ter1.isin(hotspots.ISO_Ter1)]
+    areas = pd.concat(
+        [hotspots[["ISO_Ter1", "geometry"]], without_hotspots[["ISO_Ter1", "geometry"]]]
+    )
+    return (
+        areas.groupby("ISO_Ter1")
+        .apply(lon_lat_bbox, include_groups=False)
+        .rename("bbox")
+    )
+
+
+def lon_lat_bbox(gdf: gpd.GeoDataFrame) -> list[float]:
+    """Get the bounding box of a GeoDataFrame in longitude and latitude.
+
+    Args:
+        gdf: A GeoDataFrame in EPSG:3832. This is centred on the Pacific, so
+            shapes on both sides of 180 degrees are next to each other.
+
+    Returns:
+        West, south, east and north. As is standard for GeoJSON, west is greater
+        than east if the box crosses 180 degrees.
+    """
+    to_lon_lat = Transformer.from_crs(gdf.crs, 4326, always_xy=True)
+    return list(to_lon_lat.transform_bounds(*gdf.total_bounds))
 
 
 def _write_geojson(df: pd.DataFrame, output_path: Path) -> None:
@@ -73,7 +117,7 @@ def _write_geojson(df: pd.DataFrame, output_path: Path) -> None:
     Format is as requested by front end developers.
 
     Args:
-        df: Country-level stats
+        df: Country-level stats, from :py:func:`country_level_stats`.
         output_path: Where to write the output. Output is also copied to S3.
     """
 
@@ -119,12 +163,14 @@ def summarise_roc(roc: pd.api.typing.DataFrameGroupBy) -> pd.DataFrame:
     Args:
         roc: A grouped rates of change dataframe.
 
-    Returns: A dataframe with the following columns:
-        - percent_{growth|retreat|stable|growth_non_sig|retreat_non_sig} : The percent
-            of points in the corresponding category. Significance is determined
-            by the sig_time column.
-        - {high|medium|low|non_sig}_km : The kilometers of coastline in each
-            category.
+    Returns:
+        A dataframe with a row for each group and the following columns:
+
+        - {growth|retreat|stable|growth_non_sig|retreat_non_sig}_km: The
+          kilometers of coastline in each direction of change.
+        - {high_change|medium_change|low_change|non_sig}_km: The kilometers of
+          coastline in each magnitude of change. Medium includes high, and low
+          includes both.
     """
 
     change_type_summary = roc.apply(
