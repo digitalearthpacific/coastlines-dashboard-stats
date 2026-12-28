@@ -1,4 +1,7 @@
-"""Derive contiguous hotspots and calculate statistics for each one."""
+"""Derive contiguous hotspots and calculate statistics for each one.
+
+Running this script uploads the results to S3.
+"""
 
 import os
 from pathlib import Path
@@ -12,7 +15,9 @@ import geopandas as gpd
 import numpy as np
 import odc.stac
 import pandas as pd
+from pystac import Item
 import pystac_client
+from pystac_client.stac_api_io import StacApiIO
 from s3fs import S3FileSystem
 from shapely import voronoi_polygons
 from shapely.geometry import MultiPoint
@@ -20,16 +25,20 @@ from tqdm import tqdm
 import xarray as xr
 
 tqdm.pandas()  # turn tqdm on for pandas ops
-
-from src.common import remove_exclusions
+# The mangroves and population are public, so read them without AWS credentials.
+# Looking for credentials is very slow on a machine that has none.
+odc.stac.configure_rio(
+    cloud_defaults=True, aws={"aws_unsigned": True, "region_name": "us-west-2"}
+)
 
 from src.config import (
     BUILDINGS,
-    CHANGE_THRESHOLD_KM_PER_YR,
+    CHANGE_THRESHOLD_M_PER_YR,
     COASTLINES_FILE,
     EEZ,
     EQUAL_AREA_CRS,
     OUTPUT_DIR,
+    POPULATION_GRIDS,
     S3_PATH,
 )
 
@@ -37,10 +46,20 @@ from src.config import (
 def main(
     coastlines_file: Path = COASTLINES_FILE, hotspots_layer: str = "hotspots_zoom_3"
 ):
+    """Make the hotspots, with the people, buildings and mangroves in each.
+
+    Writes contiguous_hotspots.gpkg, .geojson and .pmtiles to the output folder,
+    and uploads the GeoPackage and PMTiles to S3.
+
+    Args:
+        coastlines_file: The path to the coastlines GeoPackage.
+        hotspots_layer: The layer of points to make hotspots from. The dashboard
+            stats use "rates_of_change", not the default.
+    """
+    # Each set is labelled with a rate a little above its lower threshold
     hotspots = gpd.read_file(
         coastlines_file, layer=hotspots_layer, engine="pyogrio", use_arrow=True
     )
-    hotspots = remove_exclusions(hotspots)
 
     low_hotspots = calculate_contiguous_hotspots(hotspots, 2.5, 2)
     med_hotspots = calculate_contiguous_hotspots(hotspots, 4, 3)
@@ -56,21 +75,6 @@ def main(
     # 3. Split on the boundary and fix in rollup
     #
     # Going with approach #1 for now since it's the easiest to code (I think)
-    #    ratesofchange = gpd.read_file(
-    #        coastlines_file, layer="rates_of_change", engine="pyogrio", use_arrow=True
-    #    )
-    #
-    #    contiguous_hotspots = calculate_rates_of_change_over_polygons(
-    #        contiguous_hotspots, ratesofchange
-    #    )
-    #
-    #    # Drop distance columns to save space
-    #    cols_to_drop = [
-    #        col for col in contiguous_hotspots.columns if col.startswith("dist_")
-    #    ]
-    #    contiguous_hotspots = gpd.GeoDataFrame(
-    #        contiguous_hotspots.drop(columns=cols_to_drop)
-    #    )
     uids = (
         # collapsing to centroid here
         contiguous_hotspots.geometry.centroid.to_crs("EPSG:4326")
@@ -101,6 +105,8 @@ def main(
     # Duplicate indices here, but data are the same
     total_pop = total_pop.groupby("uid").first()
     contiguous_hotspots = contiguous_hotspots.join(total_pop, on="uid")
+
+    contiguous_hotspots = remove_repeats(contiguous_hotspots)
 
     # Calculate area of each hotspot
     ha_per_sqm = 1 / 10_000
@@ -134,8 +140,8 @@ def intersect_with_grid(non_point_gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
     Returns:
         The input with columns "column" & "row" added, indicating which tile
-        of the DEP grid the corresponding shape falls into. If a shape falls
-        into multiple tiles, it is split by tile boundary.
+        of the DEP grid the corresponding shape falls into. A shape that falls
+        into multiple tiles is repeated, whole, for each tile.
 
     """
     grid_gdf = gpd.GeoDataFrame(
@@ -156,27 +162,43 @@ def intersect_with_grid(non_point_gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     )
 
 
+def remove_repeats(hotspots: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Keep one row for each hotspot, so each is only counted once.
+
+    Args:
+        hotspots: Output of :py:func:`intersect_with_grid`, which repeats a
+            hotspot, with the same index, for each grid tile it touches.
+
+    Returns:
+        The first row for each index value.
+    """
+    return hotspots.loc[~hotspots.index.duplicated()]
+
+
 def calculate_contiguous_hotspots(
     hotspots: gpd.GeoDataFrame,
     rate_time: float,
-    lower_change_threshold: float = CHANGE_THRESHOLD_KM_PER_YR,
+    lower_change_threshold: float = CHANGE_THRESHOLD_M_PER_YR,
     upper_change_threshold: float = 1000,
 ) -> gpd.GeoDataFrame:
-    """Create non-overlapping sets of like-directioned hotspots /
-    rates of change data.
+    """Join nearby points into separate areas of growth and retreat.
 
-    Only input points with good certainty, significant relationships,
-    and absolute change above the lower change threshold area kept.
+    Only points with good certainty, significant change, and a rate of change
+    between the thresholds are used. The areas cover everywhere within 500 m of
+    those points. Where growth and retreat overlap, the area is split according
+    to which kind of point is closest.
 
     Args:
-        hotspots: A GeoDataFrame containing hotspots or rates of change
-            data. Should have point geometry and sig_time & certainty columns.
-        lower_change_threshold: Rate of change values with absolute change
-            lower than this are removed from processing.
+        hotspots: Hotspots or rates of change points, with "rate_time",
+            "sig_time" and "certainty" columns.
+        rate_time: The value to label the output with. It is made negative for
+            retreat. It isn't used to select points.
+        lower_change_threshold: Points with a slower rate than this, in metres
+            per year in either direction, are removed.
+        upper_change_threshold: Points with this rate or faster are removed.
 
     Returns:
-        A GeoDataFrame where overlapping shapes are unioned, according to
-        whether they represent growth or retreat.
+        A polygon for each area, with a "rate_time" column.
     """
     # Only keep hotspots with significant change and good certainty
     # and change above threshold values
@@ -189,7 +211,7 @@ def calculate_contiguous_hotspots(
 
     #    radius = hotspots.radius_m.iloc[0]
     radius = 500
-    # Buffer each by the original hotspot radius
+    # Buffer each point by the radius
     buffered_hotspots = good_hotspots.copy()
     buffered_hotspots["geometry"] = buffered_hotspots.geometry.buffer(
         radius,
@@ -257,7 +279,8 @@ def count_buildings(
 
     Args:
         gdf: A polygon GeoDataFrame.
-        buildings: A GeoDataFrame where rows represent buildings.
+        buildings: A GeoDataFrame where rows represent buildings, in any
+            projection.
 
     Returns:
         A series indexed the same as `gdf`, with the value representing
@@ -278,10 +301,12 @@ def mangroves_area(gdf: gpd.GeoDataFrame, cols_to_keep: list[str] = ["uid"]):
     area estimates may be less than Global Mangrove Watch.
 
     Args:
-        gdf: A polygon/multipolygon GeoDataFrame
+        gdf: A polygon/multipolygon GeoDataFrame.
+        cols_to_keep: Columns of `gdf` to include in the output.
 
     Returns:
-
+        A dataframe indexed the same as `gdf`, with the area in hectares in the
+        "sum" column, plus `cols_to_keep`.
     """
     client = pystac_client.Client.open("https://stac.digitalearthpacific.org")
     items = search_across_180(
@@ -318,9 +343,18 @@ def mangroves_area(gdf: gpd.GeoDataFrame, cols_to_keep: list[str] = ["uid"]):
 
 
 def total_population(gdf: gpd.GeoDataFrame, cols_to_keep: list[str] = ["uid"]):
-    print(f"{gdf.column.iloc[0]},{gdf.row.iloc[0]}")
-    client = pystac_client.Client.open("https://stac.staging.digitalearthpacific.io")
-    items = search_across_180(gdf, client, collections=["dep_pdhhdx_population"])
+    """Calculate the number of people in each shape of a GeoDataFrame.
+
+    Args:
+        gdf: A polygon/multipolygon GeoDataFrame, with the "column" and "row" of
+            the DEP grid tile it is in.
+        cols_to_keep: Columns of `gdf` to include in the output.
+
+    Returns:
+        A dataframe indexed the same as `gdf`, with the number of people in the
+        "sum" column, plus `cols_to_keep`.
+    """
+    items = population_items(gdf)
     if len(items) == 0:
         output = pd.DataFrame(np.zeros((len(gdf), 1)), columns=["sum"])
         output.index = gdf.index
@@ -353,6 +387,29 @@ def total_population(gdf: gpd.GeoDataFrame, cols_to_keep: list[str] = ["uid"]):
     return output
 
 
+def population_items(
+    gdf: gpd.GeoDataFrame, grids: gpd.GeoDataFrame = POPULATION_GRIDS
+) -> list[Item]:
+    """Get the STAC items of the population grids that overlap a GeoDataFrame.
+
+    Args:
+        gdf: Any GeoDataFrame.
+        grids: The footprints of the population grids, with a "links" column.
+
+    Returns:
+        The STAC item for each overlapping grid.
+    """
+    overlapping = grids.loc[grids.intersects(gdf.to_crs(grids.crs).union_all())]
+    # Retries failed requests
+    stac_io = StacApiIO()
+    return [
+        Item.from_file(link["href"], stac_io=stac_io)
+        for links in overlapping["links"]
+        for link in links
+        if link["rel"] == "self"
+    ]
+
+
 def build_tiles(stats: gpd.GeoDataFrame, output_file: Path) -> None:
     """Use tippecanoe to build pmtiles (and geojson) for the output stats.
 
@@ -360,8 +417,9 @@ def build_tiles(stats: gpd.GeoDataFrame, output_file: Path) -> None:
     assembling tiles.
 
     Args:
-        stats: Any GeoDataFrame
-        output_file: The path of the output file.
+        stats: Any polygon GeoDataFrame.
+        output_file: The path of the pmtiles file. The geojson is written next to
+            it with the same name.
     """
     stats = stats.copy().to_crs(4326)
     stats["geometry"] = stats.geometry.apply(

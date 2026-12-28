@@ -7,6 +7,11 @@ from config import OUTPUT_DIR
 
 
 def make_year_plot_viewer():
+    """Plot the distances for each country by year, in docs/line_plot.html.
+
+    Needs dist_{year} columns in country_summaries.csv, which country_stats.py
+    no longer writes.
+    """
     country_stats = pd.read_csv(OUTPUT_DIR / "country_summaries.csv")
     dist_columns = country_stats.columns[country_stats.columns.str.contains("dist_")]
 
