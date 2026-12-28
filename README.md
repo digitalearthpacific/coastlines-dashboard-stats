@@ -9,31 +9,17 @@ Makes the statistics for the coastal change
 - Country totals: hotspot numbers for each country, and the length of coastline growing,
   retreating or stable.
 
-Files are saved in `data/output/<version>/`, where the version is that of the coastlines.
-Some are also uploaded to
-`s3://dep-public-prod/dep_ls_coastlines/dashboard_stats/<version>/`.
+These files are uploaded to
+`s3://dep-public-prod/dep_ls_coastlines/dashboard_stats/<version>/`, where the version is
+that of the coastlines:
 
-| File | Uploaded |
+| File | Contents |
 |---|---|
-| `contiguous_hotspots.pmtiles` | Yes |
-| `contiguous_hotspots.gpkg` | Yes |
-| `contiguous_hotspots.geojson` | No |
-| `country_summaries.geojson` | Yes |
-| `country_summaries.csv` | No |
+| `contiguous_hotspots.pmtiles` | Hotspots, for the dashboard map |
+| `contiguous_hotspots.gpkg` | Hotspots, for analysis |
+| `country_summaries.geojson` | Country totals, for the dashboard |
 
 ## Running
-
-> [!WARNING]
-> This uploads straight to the public production bucket, replacing that version's files.
-
-The stats run on the production [Argo](https://argo.prod.digitalearthpacific.io) cluster:
-
-```bash
-argo submit -n argo .argo/stats.yaml -p image-tag=<tag>
-```
-
-GitHub builds the image for every push to `main` (tagged with the short commit hash) and
-every git tag. The image's `src/config.py` sets the version of the stats.
 
 ### On your own machine
 
@@ -53,6 +39,13 @@ uv run make
 `uv run pytest` runs the tests. They need network access and the same downloads, but no
 AWS credentials.
 
+### Argo
+
+Use the `.argo/stats.yaml` workflow.
+
+GitHub builds the image for every push to `main` (tagged with the short commit hash) and
+every git tag. The image's `src/config.py` sets the version of the stats.
+
 ## Updating
 
 ### For a new coastlines version
@@ -67,10 +60,7 @@ Do this for every version, including patches.
 5. Check that the three uploaded files are on S3, and compare `country_summaries.geojson`
    with the last version's.
 
-Then update the tileserver and dashboard, following the
-[release guide](https://github.com/digitalearthpacific/internal-documentation/blob/main/products/coastlines.md)
-(private). Don't rerun a version they already use; release a coastlines patch version
-instead.
+Then update the tileserver and dashboard.
 
 ### For newer source data
 
