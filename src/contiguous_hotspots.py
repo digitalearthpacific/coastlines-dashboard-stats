@@ -440,7 +440,10 @@ def build_tiles(stats: gpd.GeoDataFrame, output_file: Path) -> None:
     output_geojson_path = output_file.parent / f"{output_file.stem}.geojson"
     output_pmtile_path = output_file.parent / f"{output_file.stem}.pmtiles"
     stats.to_file(output_geojson_path)
-    os.system(f"tippecanoe {output_geojson_path} -pi -z13 -f -o {output_pmtile_path}")
+    os.system(
+        f"tippecanoe {output_geojson_path} -pi -z13 --no-tiny-polygon-reduction"
+        f" --low-detail=15 -f -o {output_pmtile_path}"
+    )
 
 
 if __name__ == "__main__":
