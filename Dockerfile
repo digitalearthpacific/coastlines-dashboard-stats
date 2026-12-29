@@ -22,6 +22,8 @@ RUN mkdir data
 
 # Test image: adds pytest and the tests. CI runs it before pushing the image.
 FROM app AS test
+# A test reads the tiles back with this
+COPY --from=tippecanoe /usr/local/bin/tippecanoe-decode /usr/local/bin/tippecanoe-decode
 RUN uv sync --frozen --no-install-project
 COPY tests tests
 CMD ["pytest"]
