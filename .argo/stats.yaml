@@ -30,7 +30,7 @@ spec:
     # Required: a ghcr.io/digitalearthpacific/coastlines-dashboard-stats tag.
     # The stats version is the one set in that image's src/config.py.
     - name: image-tag
-      value: v0.9.1
+      value: v0.9.1.post2
   templates:
   - name: stats
     retryStrategy:
